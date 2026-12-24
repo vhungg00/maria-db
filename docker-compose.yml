@@ -1,0 +1,105 @@
+# ==============================================================================
+# FILE DOCKER COMPOSE HỌC MARIADB + DOCKER
+# Chạy tất cả dịch vụ bằng 1 lệnh: docker compose up -d
+# Tắt dịch vụ (giữ dữ liệu):       docker compose down
+# Reset sạch dữ liệu học lại:      docker compose down -v && docker compose up -d
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # SERVICE 1: Máy chủ cơ sở dữ liệu MariaDB
+  # ----------------------------------------------------------------------------
+  mariadb:
+    # Image = bản cài đặt đóng gói sẵn tải từ Docker Hub.
+    # Ghim bản 11.4 (LTS ổn định) thay vì :latest để tránh lỗi khi bản mới ra mắt.
+    image: mariadb:11.4
+
+    # Đặt tên cố định cho container để dễ gọi trong lệnh (vd: docker logs learn_mariadb).
+    container_name: learn_mariadb
+
+    # Tự khởi động lại nếu container bị crash hoặc khi mở lại OrbStack,
+    # trừ khi bạn chủ động tắt bằng `docker stop` / `docker compose down`.
+    restart: unless-stopped
+
+    # Ánh xạ cổng: "<cổng máy Mac>:<cổng bên trong container>"
+    # ${MARIADB_PORT:-3306} = lấy biến MARIADB_PORT từ file .env, không có thì mặc định 3306.
+    # Giúp các app ngoài máy Mac (DBeaver, TablePlus...) kết nối qua 127.0.0.1:3306.
+    ports:
+      - "${MARIADB_PORT:-3306}:3306"
+
+    # Biến môi trường truyền vào container (giá trị đọc từ file .env).
+    # LƯU Ý: Các biến tạo DB/user chỉ chạy ở LẦN ĐẦU TIÊN khi volume còn trống.
+    # Nếu đổi thông tin trong .env sau này, cần `docker compose down -v` để tạo lại.
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD} # Mật khẩu tài khoản quản trị root
+      MARIADB_DATABASE: ${MARIADB_DATABASE}           # Tên database tự tạo sẵn
+      MARIADB_USER: ${MARIADB_USER}                   # Tài khoản thường để học/code
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD}           # Mật khẩu của tài khoản thường
+      TZ: Asia/Ho_Chi_Minh                            # Múi giờ Việt Nam cho hàm NOW(), TIMESTAMP
+
+    # Gắn lưu trữ vào container (Container vốn tạm thời, xóa container là mất dữ liệu):
+    volumes:
+      # 1. Named Volume: lưu dữ liệu thật của MariaDB (/var/lib/mysql) ra ổ riêng của Docker.
+      #    Xóa/tạo lại container dữ liệu vẫn còn (chỉ mất khi thêm cờ `-v`: docker compose down -v).
+      - mariadb_data:/var/lib/mysql
+
+      # 2. Bind Mount: ánh xạ thư mục ./init trên máy Mac vào /docker-entrypoint-initdb.d.
+      #    MariaDB tự động chạy các file .sql trong thư mục này ở LẦN ĐẦU khởi tạo DB.
+      #    Đuôi ":ro" = read-only (container chỉ được đọc, không sửa được file trên máy bạn).
+      - ./init:/docker-entrypoint-initdb.d:ro
+
+    # Kiểm tra "sức khỏe": đảm bảo MariaDB đã thực sự sẵn sàng nhận kết nối SQL.
+    # Khi chạy thành công, trạng thái container chuyển sang "healthy".
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--su-mysql", "--connect", "--innodb_initialized"]
+      interval: 10s # Kiểm tra mỗi 10 giây
+      timeout: 5s   # Mỗi lần kiểm tra chờ tối đa 5 giây
+      retries: 5    # Thất bại liên tiếp 5 lần mới báo lỗi unhealthy
+
+    # Cho container tham gia mạng riêng để nói chuyện với các service khác.
+    networks:
+      - mariadb_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 2: Giao diện web phpMyAdmin để viết & chạy SQL trên trình duyệt
+  # ----------------------------------------------------------------------------
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: learn_phpmyadmin
+    restart: unless-stopped
+
+    # Thứ tự khởi động: đợi `mariadb` đạt trạng thái `healthy` rồi mới bật phpMyAdmin,
+    # tránh lỗi mở web lên bị "Connection refused" do DB chưa kịp khởi động xong.
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+    # Web server Apache trong container chạy cổng 80, ánh xạ ra cổng 8080 trên máy Mac.
+    # Truy cập trên trình duyệt tại: http://localhost:8080
+    ports:
+      - "${PMA_PORT:-8080}:80"
+
+    environment:
+      # Điểm hay của Docker Network: chỉ cần truyền TÊN SERVICE (`mariadb`),
+      # hệ thống DNS nội bộ của Docker tự tìm đúng IP container MariaDB.
+      PMA_HOST: mariadb
+      PMA_PORT: 3306
+      PMA_USER: ${MARIADB_USER}         # Điền sẵn user để đăng nhập nhanh
+      PMA_PASSWORD: ${MARIADB_PASSWORD} # Điền sẵn mật khẩu
+
+    # Phải nằm chung mạng `mariadb_net` mới nhìn thấy được container `mariadb`.
+    networks:
+      - mariadb_net
+
+# ==============================================================================
+# KHAI BÁO VOLUMES (vùng lưu trữ bền vững do Docker quản lý)
+# ==============================================================================
+volumes:
+  mariadb_data:
+
+# ==============================================================================
+# KHAI BÁO NETWORKS (mạng nội bộ cô lập riêng cho dự án này)
+# ==============================================================================
+networks:
+  mariadb_net:
+    driver: bridge # Mạng cầu nối nội bộ mặc định giữa các container trên cùng 1 máy

@@ -1,0 +1,67 @@
+-- ============================================================================
+-- BÀI 10 (Giai đoạn 2): Concurrency — Race Condition, Locking & Deadlock
+-- (Thực hành trên 2 Terminal song song — Cực kỳ quan trọng cho Backend!)
+-- ============================================================================
+-- Mở 2 cửa sổ Terminal A và Terminal B:
+--   docker exec -it learn_mariadb mariadb -uhocvien -phocvienpass hoc_mariadb
+-- ============================================================================
+
+-- ============================================================================
+-- LAB 1: TÁI HIỆN LỖI RACE CONDITION (Bán quá tồn kho / Lost Update)
+-- Giả sử san_pham id = 4 ('ThinkPad X1 Carbon') còn ton_kho = 5.
+-- 2 khách cùng đặt mua 4 máy (tổng 8 > 5!).
+--
+-- [Terminal A]: START TRANSACTION;
+--               SELECT ton_kho FROM san_pham WHERE id = 4;  -- đọc thấy 5 (>= 4 -> OK!)
+-- [Terminal B]: START TRANSACTION;
+--               SELECT ton_kho FROM san_pham WHERE id = 4;  -- cũng đọc thấy 5 (>= 4 -> OK!)
+-- [Terminal A]: UPDATE san_pham SET ton_kho = 5 - 4 WHERE id = 4; COMMIT;
+-- [Terminal B]: UPDATE san_pham SET ton_kho = 5 - 4 WHERE id = 4; COMMIT;
+-- --> KẾT QUẢ THẢM HỌA: Bán được 8 cái nhưng kho vẫn còn 1 cái (Lost Update)!
+-- ============================================================================
+
+-- ============================================================================
+-- LAB 2: 3 CÁCH SỬA CHUẨN PRODUCTION
+--
+-- Cách 1 — Atomic Conditional Update (nhanh nhất, không giữ lock lâu):
+--   UPDATE san_pham
+--   SET ton_kho = ton_kho - 4
+--   WHERE id = 4 AND ton_kho >= 4;
+--   -- Trong Spring Boot: kiểm tra số dòng bị ảnh hưởng (rowsAffected == 1 -> thành công, 0 -> hết hàng!).
+--
+-- Cách 2 — Pessimistic Lock (SELECT ... FOR UPDATE):
+--   [Terminal A]: START TRANSACTION;
+--                 SELECT ton_kho FROM san_pham WHERE id = 4 FOR UPDATE; -- khóa dòng id=4
+--   [Terminal B]: START TRANSACTION;
+--                 SELECT ton_kho FROM san_pham WHERE id = 4 FOR UPDATE; -- BỊ TREO ĐỢI A!
+--   [Terminal A]: UPDATE san_pham SET ton_kho = ton_kho - 4 WHERE id = 4; COMMIT;
+--   [Terminal B]: (tự động được mở khóa và đọc thấy ton_kho = 1 -> từ chối đặt hàng!)
+--                 ROLLBACK;
+--
+-- Cách 3 — Optimistic Lock (cột `version`, cực hay dùng với JPA @Version):
+--   ALTER TABLE san_pham ADD COLUMN version INT NOT NULL DEFAULT 0;
+--   -- Đọc trước: lấy ton_kho = 5, version = 0
+--   -- Khi update:
+--   UPDATE san_pham
+--   SET ton_kho = ton_kho - 4, version = version + 1
+--   WHERE id = 4 AND version = 0 AND ton_kho >= 4;
+--   -- Nếu rowsAffected == 0 -> đã có người sửa trước -> retry hoặc báo xung đột!
+-- ============================================================================
+
+-- ============================================================================
+-- LAB 3: TỰ TÁI HIỆN DEADLOCK (ERROR 1213) VÀ CÁCH PHÒNG TRÁNH!
+--
+-- [Terminal A]: START TRANSACTION;
+--               SELECT * FROM san_pham WHERE id = 1 FOR UPDATE;  -- A giữ khóa dòng 1
+-- [Terminal B]: START TRANSACTION;
+--               SELECT * FROM san_pham WHERE id = 2 FOR UPDATE;  -- B giữ khóa dòng 2
+-- [Terminal A]: SELECT * FROM san_pham WHERE id = 2 FOR UPDATE;  -- A đợi dòng 2 của B
+-- [Terminal B]: SELECT * FROM san_pham WHERE id = 1 FOR UPDATE;  -- B đợi dòng 1 của A!
+--
+-- --> QUAN SÁT: MariaDB phát hiện vòng lặp Deadlock ngay lập tức và kill 1 bên với:
+--     ERROR 1213 (40001): Deadlock found when trying to get lock; try restarting transaction
+--
+-- QUY TẮC VÀNG TRÁNH DEADLOCK:
+--   Luôn khóa các bản ghi theo CÙNG MỘT THỨ TỰ CỐ ĐỊNH (vd: ORDER BY id ASC)
+--   ở mọi nơi trong code!
+-- ============================================================================
